@@ -1,6 +1,8 @@
 import os
 import random
+import re
 from datetime import datetime
+from urllib.parse import urlparse
 import numpy as np
 import pandas as pd
 from sklearn.ensemble import IsolationForest
@@ -9,7 +11,7 @@ from sklearn.ensemble import IsolationForest
 class NetworkDigitalTwin:
     """
     Digital Twin Cybersecurity Engine with Hybrid Detection,
-    Auto-Mitigation, and Persistent Attack Log Storage.
+    URL/Link Inspection, Auto-Mitigation, and Persistent Attack Log Storage.
     """
 
     def __init__(self, detections_file="detected_attacks.csv"):
@@ -47,18 +49,22 @@ class NetworkDigitalTwin:
         self.ml_model = self._train_baseline_model()
 
     def _load_saved_detections(self):
+        columns = [
+            "timestamp", "source_ip", "target_url", "dest_port", "protocol",
+            "packet_rate", "failed_logins", "payload_kb",
+            "ml_status", "attack_type", "severity", "risk_score", "action_taken"
+        ]
         if os.path.exists(self.detections_file):
             try:
                 df = pd.read_csv(self.detections_file)
                 if not df.empty:
-                    return df
+                    for col in columns:
+                        if col not in df.columns:
+                            df[col] = "N/A"
+                    return df[columns]
             except Exception:
                 pass
-        return pd.DataFrame(columns=[
-            "timestamp", "source_ip", "dest_port", "protocol",
-            "packet_rate", "failed_logins", "payload_kb",
-            "ml_status", "attack_type", "severity", "risk_score", "action_taken"
-        ])
+        return pd.DataFrame(columns=columns)
 
     def _save_detection_record(self, record):
         df_row = pd.DataFrame([record])
@@ -97,6 +103,7 @@ class NetworkDigitalTwin:
             failed_logins = random.choice([0, 0, 1])
             payload_kb = random.randint(150, 950)
             protocol = random.choice(["HTTPS", "HTTP", "DNS"])
+            target_url = f"https://gateway.local/api/v1/stream"
 
         elif scenario == "DDoS Flood":
             src_ip = f"45.83.{random.randint(1, 254)}.{random.randint(1, 254)}"
@@ -105,6 +112,7 @@ class NetworkDigitalTwin:
             failed_logins = random.randint(0, 2)
             payload_kb = random.randint(1400, 3200)
             protocol = "UDP/SYN"
+            target_url = f"http://{src_ip}/flood-endpoint"
 
         elif scenario == "Brute-Force":
             src_ip = f"103.42.{random.randint(1, 254)}.{random.randint(1, 254)}"
@@ -113,6 +121,7 @@ class NetworkDigitalTwin:
             failed_logins = random.randint(6, 20)
             payload_kb = random.randint(200, 550)
             protocol = "SSH"
+            target_url = f"ssh://{src_ip}:22/auth"
 
         elif scenario == "Port Scan":
             src_ip = f"185.220.{random.randint(1, 254)}.{random.randint(1, 254)}"
@@ -121,6 +130,7 @@ class NetworkDigitalTwin:
             failed_logins = random.randint(1, 3)
             payload_kb = random.randint(40, 180)
             protocol = "TCP-SYN"
+            target_url = f"tcp://{src_ip}:{dest_port}/probe"
 
         else:
             src_ip = f"192.168.10.{random.randint(200, 250)}"
@@ -129,10 +139,12 @@ class NetworkDigitalTwin:
             failed_logins = 0
             payload_kb = random.randint(4800, 9500)
             protocol = "HTTPS-OUT"
+            target_url = "https://external-sync.example/upload"
 
         return {
             "timestamp": datetime.now().strftime("%H:%M:%S"),
             "source_ip": src_ip,
+            "target_url": target_url,
             "dest_port": dest_port,
             "protocol": protocol,
             "packet_rate": packet_rate,
@@ -140,7 +152,71 @@ class NetworkDigitalTwin:
             "payload_kb": payload_kb,
         }
 
-    def sync_and_detect(self, packet):
+    def analyze_url_and_detect(self, raw_url):
+        """
+        Inspects a user-submitted URL/link for suspicious indicators,
+        converts telemetry into a Digital Twin event, and runs detection.
+        """
+        cleaned_url = (raw_url or "").strip()
+        if not cleaned_url:
+            return None
+
+        if "://" not in cleaned_url:
+            cleaned_url = "http://" + cleaned_url
+
+        parsed = urlparse(cleaned_url)
+        host = parsed.hostname or "unknown-host"
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        protocol = (parsed.scheme or "http").upper()
+        full_path = f"{parsed.path or '/'}?{parsed.query or ''}".lower()
+
+        is_ip_host = bool(re.match(r"^\d{1,3}(\.\d{1,3}){3}$", host))
+        suspicious_keywords = [
+            "login", "verify", "update", "free-gift", "cmd=", "exec=",
+            "select+", "union+", "../", "base64", "ngrok", "bit.ly", "tinyurl"
+        ]
+        matched_keywords = [kw for kw in suspicious_keywords if kw in full_path or kw in host.lower()]
+        risky_tlds = (".tk", ".ml", ".ga", ".cf", ".gq", ".xyz", ".top", ".zip")
+        has_risky_tld = any(host.lower().endswith(tld) for tld in risky_tlds)
+        unusual_port = port not in self.baseline["allowed_ports"]
+
+        threat_signals = int(is_ip_host) + len(matched_keywords) + int(has_risky_tld) + int(unusual_port)
+
+        if threat_signals >= 2:
+            attack_type = "Malicious / Suspicious URL Link"
+            severity = "High" if threat_signals < 3 else "Critical"
+            risk_score = min(98, 74 + threat_signals * 7)
+            packet_rate = random.randint(880, 1450)
+            payload_kb = random.randint(1600, 4900)
+            failed_logins = random.randint(3, 8)
+        elif threat_signals == 1:
+            attack_type = "URL Policy / Port Anomaly"
+            severity = "Medium"
+            risk_score = 66
+            packet_rate = random.randint(420, 650)
+            payload_kb = random.randint(900, 1500)
+            failed_logins = random.randint(1, 3)
+        else:
+            attack_type = "Normal Traffic"
+            severity = "Low"
+            risk_score = random.randint(8, 22)
+            packet_rate = random.randint(140, 320)
+            payload_kb = random.randint(180, 750)
+            failed_logins = 0
+
+        event = {
+            "timestamp": datetime.now().strftime("%H:%M:%S"),
+            "source_ip": host,
+            "target_url": cleaned_url,
+            "dest_port": port,
+            "protocol": protocol,
+            "packet_rate": packet_rate,
+            "failed_logins": failed_logins,
+            "payload_kb": payload_kb,
+        }
+        return self.sync_and_detect(event, forced_attack=attack_type, forced_severity=severity, forced_risk=risk_score)
+
+    def sync_and_detect(self, packet, forced_attack=None, forced_severity=None, forced_risk=None):
         is_allowed_port = 1 if packet["dest_port"] in self.baseline["allowed_ports"] else 0
 
         features = pd.DataFrame([{
@@ -156,7 +232,11 @@ class NetworkDigitalTwin:
         risk_score = random.randint(5, 18)
         action_taken = "Allowed"
 
-        if packet["source_ip"] in self.blocked_ips:
+        if forced_attack and forced_attack != "Normal Traffic":
+            attack_type = forced_attack
+            severity = forced_severity or "High"
+            risk_score = forced_risk or 85
+        elif packet["source_ip"] in self.blocked_ips:
             attack_type = "Blocked Malicious Source"
             severity = "High"
             risk_score = 88
@@ -186,7 +266,7 @@ class NetworkDigitalTwin:
             self.twin_state["health_status"] = "UNDER ATTACK"
             if self.auto_mitigation:
                 self.blocked_ips.add(packet["source_ip"])
-                action_taken = "IP Auto-Blocked"
+                action_taken = "IP / Host Auto-Blocked"
             else:
                 action_taken = "Alert Logged Only"
         else:
