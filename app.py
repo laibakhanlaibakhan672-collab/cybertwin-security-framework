@@ -9,27 +9,31 @@ st.set_page_config(
     initial_sidebar_state="expanded"
 )
 
-# Black and White Theme, Calibri Font, Medium Size (15px)
+# Black & White Theme with Calibri Font (excluding Material Icons so icon names never render as text)
 st.markdown("""
 <style>
-    html, body, [class*="css"], .stApp, .stMarkdown, p, div, span, label, input, button, select, table, th, td {
+    .stApp, .stMarkdown, p, label, input, button, select, table, th, td, [data-testid="stMetricValue"], [data-testid="stMetricLabel"] {
         font-family: Calibri, "Carlito", sans-serif !important;
         font-size: 15px !important;
-        color: #111111;
+    }
+
+    [data-testid="stIconMaterial"], .material-icons, .material-symbols-rounded {
+        font-family: "Material Symbols Rounded", "Material Icons" !important;
     }
 
     .stApp {
-        background-color: #ffffff;
+        background-color: #ffffff !important;
+        color: #111111 !important;
     }
 
     [data-testid="stSidebar"] {
-        background-color: #f5f5f5;
-        border-right: 1px solid #cccccc;
+        background-color: #f4f4f4 !important;
+        border-right: 1px solid #cccccc !important;
     }
 
     .top-banner {
-        background-color: #111111;
-        color: #ffffff;
+        background-color: #111111 !important;
+        color: #ffffff !important;
         padding: 18px 22px;
         border: 1px solid #111111;
         margin-bottom: 18px;
@@ -38,14 +42,16 @@ st.markdown("""
     .top-banner h1 {
         color: #ffffff !important;
         font-size: 22px !important;
-        font-weight: 700;
-        margin: 0 0 4px 0;
+        font-weight: 700 !important;
+        margin: 0 0 6px 0 !important;
+        line-height: 1.3 !important;
     }
 
     .top-banner p {
-        color: #e0e0e0 !important;
+        color: #f0f0f0 !important;
         font-size: 15px !important;
-        margin: 0;
+        margin: 0 !important;
+        line-height: 1.4 !important;
     }
 
     .status-box {
@@ -54,7 +60,7 @@ st.markdown("""
         text-align: center;
         font-weight: 700;
         background-color: #ffffff;
-        color: #111111;
+        color: #111111 !important;
     }
 
     .status-box-alert {
@@ -63,7 +69,7 @@ st.markdown("""
         text-align: center;
         font-weight: 700;
         background-color: #111111;
-        color: #ffffff;
+        color: #ffffff !important;
     }
 
     div[data-testid="stMetricValue"] {
@@ -74,21 +80,21 @@ st.markdown("""
 
     div[data-testid="stMetricLabel"] {
         font-size: 15px !important;
-        color: #333333 !important;
+        color: #222222 !important;
     }
 
     .stButton > button, .stDownloadButton > button {
-        background-color: #ffffff;
-        color: #111111;
-        border: 1px solid #111111;
-        border-radius: 2px;
-        font-weight: 600;
+        background-color: #ffffff !important;
+        color: #111111 !important;
+        border: 1px solid #111111 !important;
+        border-radius: 2px !important;
+        font-weight: 600 !important;
     }
 
     .stButton > button:hover, .stDownloadButton > button:hover {
-        background-color: #111111;
-        color: #ffffff;
-        border: 1px solid #111111;
+        background-color: #111111 !important;
+        color: #ffffff !important;
+        border: 1px solid #111111 !important;
     }
 </style>
 """, unsafe_allow_html=True)
@@ -101,11 +107,11 @@ if "twin" not in st.session_state:
 
 twin = st.session_state.twin
 
-# Header
+# Top Header Banner (White Text on Black Background)
 st.markdown("""
 <div class="top-banner">
     <h1>Digital Twin-Based Cybersecurity Framework</h1>
-    <p>Real-Time Network Traffic Monitoring, Anomaly Detection, and Automated Mitigation Dashboard</p>
+    <p>Real-Time Network Traffic Monitoring, URL Inspection, Anomaly Detection, and Automated Mitigation</p>
 </div>
 """, unsafe_allow_html=True)
 
@@ -115,7 +121,7 @@ with st.sidebar:
     st.write(f"Twin ID: {twin.twin_state['twin_id']}")
     st.write(f"Last Sync: {twin.twin_state['last_sync_time']}")
 
-    twin.auto_mitigation = st.toggle("Enable Auto IP Blocking", value=twin.auto_mitigation)
+    twin.auto_mitigation = st.toggle("Enable Auto Blocking", value=twin.auto_mitigation)
 
     scenario = st.selectbox(
         "Traffic Scenario",
@@ -144,7 +150,7 @@ with st.sidebar:
         twin.clear_saved_detections()
         st.rerun()
 
-# KPI Row
+# KPI Summary Row
 state = twin.twin_state
 k1, k2, k3, k4, k5 = st.columns(5)
 
@@ -165,50 +171,83 @@ with k4:
     st.metric("Saved Detections", state["total_attacks_detected"])
 
 with k5:
-    st.metric("Blocked IPs", state["blocked_ips_count"])
+    st.metric("Blocked Hosts/IPs", state["blocked_ips_count"])
 
 st.divider()
 
-# Dashboard & Saved Detections Views (Theory Removed)
-tab_dash, tab_saved = st.tabs(["Monitoring Dashboard", "Saved Detections & Firewall"])
+# URL / Link Detection Input Section
+st.subheader("URL / Link Threat Detection")
+url_col, btn_col = st.columns([4, 1])
+with url_col:
+    target_link = st.text_input(
+        "Enter Link / URL to Inspect",
+        placeholder="e.g. https://example.com/login?redirect=http://185.220.10.5/auth"
+    )
+with btn_col:
+    st.write("")
+    st.write("")
+    inspect_clicked = st.button("Scan Link", use_container_width=True)
+
+if inspect_clicked:
+    if target_link.strip():
+        result = twin.analyze_url_and_detect(target_link)
+        if result:
+            if result["attack_type"] != "Normal Traffic":
+                st.warning(
+                    f"Detection: {result['attack_type']} | Severity: {result['severity']} | "
+                    f"Risk Score: {result['risk_score']}/100 | Action: {result['action_taken']}"
+                )
+            else:
+                st.info(
+                    f"Result: {result['attack_type']} | Risk Score: {result['risk_score']}/100 | "
+                    f"Status: Allowed"
+                )
+    else:
+        st.error("Please enter a URL or link first.")
+
+st.divider()
+
+tab_dash, tab_saved = st.tabs(["Monitoring Dashboard", "Saved Detections & Blocklist"])
 
 logs_df = pd.DataFrame(twin.traffic_logs)
 saved_df = twin.alert_logs
 
 with tab_dash:
-    g1, g2 = st.columns(2)
+    # Section 1: Graphs
+    st.subheader("Traffic & Threat Analytics")
+    g1, g2, g3 = st.columns(3)
 
     with g1:
-        st.subheader("Packet Rate Over Time (pkt/s)")
+        st.caption("Packet Rate Over Time (pkt/s)")
         if not logs_df.empty:
             pkt_chart = logs_df.tail(25)[["timestamp", "packet_rate"]].set_index("timestamp")
-            st.line_chart(pkt_chart, height=260)
+            st.line_chart(pkt_chart, height=250)
 
     with g2:
-        st.subheader("Risk Score Trend (0-100)")
+        st.caption("Risk Score Trend (0-100)")
         if not logs_df.empty:
             risk_chart = logs_df.tail(25)[["timestamp", "risk_score"]].set_index("timestamp")
-            st.line_chart(risk_chart, height=260)
-
-    g3, g4 = st.columns([1, 2])
+            st.line_chart(risk_chart, height=250)
 
     with g3:
-        st.subheader("Saved Attacks by Type")
+        st.caption("Saved Detections by Category")
         if not saved_df.empty and "attack_type" in saved_df.columns:
             type_counts = saved_df["attack_type"].value_counts()
-            st.bar_chart(type_counts, height=260)
+            st.bar_chart(type_counts, height=250)
         else:
             st.write("No saved attack records yet.")
 
-    with g4:
-        st.subheader("Live Mirrored Network Logs")
-        if not logs_df.empty:
-            cols = [
-                "timestamp", "source_ip", "dest_port", "protocol",
-                "packet_rate", "failed_logins", "payload_kb",
-                "attack_type", "action_taken"
-            ]
-            st.dataframe(logs_df[cols].iloc[::-1], use_container_width=True, height=260)
+    st.divider()
+
+    # Section 2: Table Below Graphs
+    st.subheader("Mirrored Network & URL Inspection Table")
+    if not logs_df.empty:
+        cols = [
+            "timestamp", "source_ip", "target_url", "dest_port", "protocol",
+            "packet_rate", "failed_logins", "payload_kb",
+            "attack_type", "severity", "risk_score", "action_taken"
+        ]
+        st.dataframe(logs_df[cols].iloc[::-1], use_container_width=True, height=320)
 
 with tab_saved:
     st.subheader("Persisted Detected Attacks (Saved to CSV)")
@@ -225,12 +264,17 @@ with tab_saved:
     else:
         st.write("No detected attacks saved yet.")
 
-    st.subheader("Blocked Source IPs")
+    st.divider()
+
+    st.subheader("Blocked Source IPs / Hosts")
     if twin.blocked_ips:
-        blocked_table = pd.DataFrame({"Blocked IP Address": sorted(twin.blocked_ips), "Status": "Blocked"})
-        st.dataframe(blocked_table, use_container_width=True, height=200)
+        blocked_table = pd.DataFrame({
+            "Blocked Host / IP": sorted(twin.blocked_ips),
+            "Status": "Blocked"
+        })
+        st.dataframe(blocked_table, use_container_width=True, height=220)
     else:
-        st.write("No source IPs are currently blocked.")
+        st.write("No hosts or IPs are currently blocked.")
 
 if live_stream:
     time.sleep(1.5)
