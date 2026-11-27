@@ -12,7 +12,7 @@ class NetworkDigitalTwin:
     """
     Digital Twin Cybersecurity Engine with Hybrid Detection,
     URL/Payload Inspection, Custom Thresholds, What-If Simulation,
-    Manual Firewall Controls, Incident Reporting, and CSV Persistence.
+    Interactive Firewall Status Selection, Incident Reporting, and CSV Persistence.
     """
 
     def __init__(self, detections_file="detected_attacks.csv"):
@@ -43,11 +43,12 @@ class NetworkDigitalTwin:
         self.blocked_ips = set(
             self.alert_logs["source_ip"].dropna().unique().tolist()
         ) if not self.alert_logs.empty and "source_ip" in self.alert_logs.columns else set()
+        self.known_hosts = set(self.blocked_ips)
         self.auto_mitigation = True
 
         if not self.alert_logs.empty:
             self.twin_state["total_attacks_detected"] = len(self.alert_logs)
-            self.twin_state["blocked_ips_count"] = len(self.blocked_ips)
+        self._refresh_blocked_count()
 
         self.ml_model = self._train_baseline_model()
 
@@ -103,6 +104,7 @@ class NetworkDigitalTwin:
     def block_host(self, host_or_ip):
         cleaned = (host_or_ip or "").strip()
         if cleaned:
+            self.known_hosts.add(cleaned)
             self.blocked_ips.add(cleaned)
             self._refresh_blocked_count()
             return True
@@ -110,11 +112,29 @@ class NetworkDigitalTwin:
 
     def unblock_host(self, host_or_ip):
         cleaned = (host_or_ip or "").strip()
-        if cleaned in self.blocked_ips:
-            self.blocked_ips.remove(cleaned)
+        if cleaned:
+            self.known_hosts.add(cleaned)
+            self.blocked_ips.discard(cleaned)
             self._refresh_blocked_count()
             return True
         return False
+
+    def set_host_status(self, host_or_ip, status):
+        if status == "Blocked":
+            return self.block_host(host_or_ip)
+        elif status == "Unblocked":
+            return self.unblock_host(host_or_ip)
+        return False
+
+    def get_firewall_table_df(self):
+        hosts = sorted(self.known_hosts | self.blocked_ips)
+        rows = []
+        for h in hosts:
+            rows.append({
+                "Host / IP": h,
+                "Status": "Blocked" if h in self.blocked_ips else "Unblocked"
+            })
+        return pd.DataFrame(rows, columns=["Host / IP", "Status"])
 
     def generate_packet_stream(self, scenario="Auto"):
         if scenario == "Auto":
@@ -195,10 +215,6 @@ class NetworkDigitalTwin:
         return None, None, None
 
     def analyze_url_and_detect(self, raw_url, raw_payload=""):
-        """
-        Inspects a URL/link and optional payload/query for SQLi, XSS,
-        Path Traversal, and URL anomalies, then syncs into Digital Twin.
-        """
         cleaned_url = (raw_url or "").strip()
         cleaned_payload = (raw_payload or "").strip()
         if not cleaned_url and not cleaned_payload:
@@ -277,10 +293,6 @@ class NetworkDigitalTwin:
         )
 
     def simulate_what_if(self, scenario, mitigation_enabled=True, rate_threshold=None, login_threshold=None):
-        """
-        Runs a non-destructive What-If simulation against the Digital Twin
-        to evaluate how policy/threshold changes affect threat outcome.
-        """
         active_rate_thresh = int(rate_threshold) if rate_threshold is not None else self.baseline["packet_rate_threshold"]
         active_login_thresh = int(login_threshold) if login_threshold is not None else self.baseline["max_failed_logins"]
 
@@ -372,6 +384,7 @@ class NetworkDigitalTwin:
 
         if attack_type != "Normal Traffic":
             self.twin_state["health_status"] = "UNDER ATTACK"
+            self.known_hosts.add(packet["source_ip"])
             if self.auto_mitigation:
                 self.blocked_ips.add(packet["source_ip"])
                 action_taken = "IP / Host Auto-Blocked"
@@ -447,6 +460,7 @@ class NetworkDigitalTwin:
             os.remove(self.detections_file)
         self.alert_logs = self._load_saved_detections()
         self.blocked_ips = set()
+        self.known_hosts = set()
         self.twin_state["total_attacks_detected"] = 0
         self._refresh_blocked_count()
 
