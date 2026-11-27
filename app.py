@@ -9,7 +9,7 @@ st.set_page_config(
     initial_sidebar_state="expanded"
 )
 
-# Black & White Theme with Calibri Font (excluding Material Icons so icon names never render as text)
+# Black & White Theme with Calibri Font (excluding Material Icons)
 st.markdown("""
 <style>
     .stApp, .stMarkdown, p, label, input, button, select, table, th, td, [data-testid="stMetricValue"], [data-testid="stMetricLabel"] {
@@ -83,6 +83,24 @@ st.markdown("""
         color: #222222 !important;
     }
 
+    /* Clean Table & Header Contrast */
+    [data-testid="stDataFrame"] {
+        border: 1px solid #111111 !important;
+    }
+
+    [data-testid="stDataFrame"] [role="columnheader"] {
+        background-color: #111111 !important;
+        color: #ffffff !important;
+        font-weight: 700 !important;
+        font-size: 15px !important;
+    }
+
+    [data-testid="stDataFrame"] [role="gridcell"] {
+        color: #111111 !important;
+        background-color: #ffffff !important;
+        font-size: 15px !important;
+    }
+
     .stButton > button, .stDownloadButton > button {
         background-color: #ffffff !important;
         color: #111111 !important;
@@ -107,7 +125,7 @@ if "twin" not in st.session_state:
 
 twin = st.session_state.twin
 
-# Top Header Banner (White Text on Black Background)
+# Top Header Banner
 st.markdown("""
 <div class="top-banner">
     <h1>Digital Twin-Based Cybersecurity Framework</h1>
@@ -239,7 +257,7 @@ with tab_dash:
 
     st.divider()
 
-    # Section 2: Table Below Graphs
+    # Section 2: Clean Table Below Graphs
     st.subheader("Mirrored Network & URL Inspection Table")
     if not logs_df.empty:
         cols = [
@@ -247,7 +265,21 @@ with tab_dash:
             "packet_rate", "failed_logins", "payload_kb",
             "attack_type", "severity", "risk_score", "action_taken"
         ]
-        st.dataframe(logs_df[cols].iloc[::-1], use_container_width=True, height=320)
+        clean_table = logs_df[cols].iloc[::-1].rename(columns={
+            "timestamp": "Time",
+            "source_ip": "Source / Host",
+            "target_url": "Target URL",
+            "dest_port": "Port",
+            "protocol": "Protocol",
+            "packet_rate": "Packet Rate",
+            "failed_logins": "Failed Logins",
+            "payload_kb": "Payload (KB)",
+            "attack_type": "Attack Type",
+            "severity": "Severity",
+            "risk_score": "Risk Score",
+            "action_taken": "Action"
+        })
+        st.dataframe(clean_table, use_container_width=True, height=340, hide_index=True)
 
 with tab_saved:
     st.subheader("Persisted Detected Attacks (Saved to CSV)")
@@ -260,7 +292,7 @@ with tab_saved:
             file_name="detected_attacks.csv",
             mime="text/csv"
         )
-        st.dataframe(saved_df.iloc[::-1], use_container_width=True, height=300)
+        st.dataframe(saved_df.iloc[::-1], use_container_width=True, height=300, hide_index=True)
     else:
         st.write("No detected attacks saved yet.")
 
@@ -272,7 +304,7 @@ with tab_saved:
             "Blocked Host / IP": sorted(twin.blocked_ips),
             "Status": "Blocked"
         })
-        st.dataframe(blocked_table, use_container_width=True, height=220)
+        st.dataframe(blocked_table, use_container_width=True, height=220, hide_index=True)
     else:
         st.write("No hosts or IPs are currently blocked.")
 
