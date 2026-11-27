@@ -11,7 +11,8 @@ from sklearn.ensemble import IsolationForest
 class NetworkDigitalTwin:
     """
     Digital Twin Cybersecurity Engine with Hybrid Detection,
-    URL/Link Inspection, Auto-Mitigation, and Persistent Attack Log Storage.
+    URL/Payload Inspection, Custom Thresholds, What-If Simulation,
+    Manual Firewall Controls, Incident Reporting, and CSV Persistence.
     """
 
     def __init__(self, detections_file="detected_attacks.csv"):
@@ -19,8 +20,10 @@ class NetworkDigitalTwin:
 
         self.baseline = {
             "normal_packet_rate": 260,
-            "max_failed_logins": 2,
+            "packet_rate_threshold": 850,
+            "max_failed_logins": 5,
             "normal_payload_kb": 850,
+            "max_payload_kb": 4500,
             "allowed_ports": [80, 443, 53, 8080],
         }
 
@@ -76,6 +79,9 @@ class NetworkDigitalTwin:
             index=False
         )
 
+    def _refresh_blocked_count(self):
+        self.twin_state["blocked_ips_count"] = len(self.blocked_ips)
+
     def _train_baseline_model(self):
         rng = np.random.RandomState(42)
         normal_data = pd.DataFrame({
@@ -87,6 +93,28 @@ class NetworkDigitalTwin:
         model = IsolationForest(contamination=0.05, random_state=42)
         model.fit(normal_data)
         return model
+
+    def update_thresholds(self, packet_rate_threshold=None, max_failed_logins=None):
+        if packet_rate_threshold is not None:
+            self.baseline["packet_rate_threshold"] = int(packet_rate_threshold)
+        if max_failed_logins is not None:
+            self.baseline["max_failed_logins"] = int(max_failed_logins)
+
+    def block_host(self, host_or_ip):
+        cleaned = (host_or_ip or "").strip()
+        if cleaned:
+            self.blocked_ips.add(cleaned)
+            self._refresh_blocked_count()
+            return True
+        return False
+
+    def unblock_host(self, host_or_ip):
+        cleaned = (host_or_ip or "").strip()
+        if cleaned in self.blocked_ips:
+            self.blocked_ips.remove(cleaned)
+            self._refresh_blocked_count()
+            return True
+        return False
 
     def generate_packet_stream(self, scenario="Auto"):
         if scenario == "Auto":
@@ -103,7 +131,7 @@ class NetworkDigitalTwin:
             failed_logins = random.choice([0, 0, 1])
             payload_kb = random.randint(150, 950)
             protocol = random.choice(["HTTPS", "HTTP", "DNS"])
-            target_url = f"https://gateway.local/api/v1/stream"
+            target_url = "https://gateway.local/api/v1/stream"
 
         elif scenario == "DDoS Flood":
             src_ip = f"45.83.{random.randint(1, 254)}.{random.randint(1, 254)}"
@@ -152,15 +180,32 @@ class NetworkDigitalTwin:
             "payload_kb": payload_kb,
         }
 
-    def analyze_url_and_detect(self, raw_url):
+    def _detect_payload_threats(self, text_blob):
+        lower_blob = (text_blob or "").lower()
+        sqli_patterns = ["union select", "union+", "' or 1=1", "or 1=1", "drop table", "sleep(", "benchmark("]
+        xss_patterns = ["<script", "</script>", "onerror=", "onload=", "javascript:", "alert("]
+        traversal_patterns = ["../", "..\\", "%2e%2e", "/etc/passwd", "win.ini"]
+
+        if any(p in lower_blob for p in sqli_patterns):
+            return "SQL Injection Attempt", "Critical", 94
+        if any(p in lower_blob for p in xss_patterns):
+            return "Cross-Site Scripting (XSS)", "High", 85
+        if any(p in lower_blob for p in traversal_patterns):
+            return "Path Traversal Attempt", "High", 86
+        return None, None, None
+
+    def analyze_url_and_detect(self, raw_url, raw_payload=""):
         """
-        Inspects a user-submitted URL/link for suspicious indicators,
-        converts telemetry into a Digital Twin event, and runs detection.
+        Inspects a URL/link and optional payload/query for SQLi, XSS,
+        Path Traversal, and URL anomalies, then syncs into Digital Twin.
         """
         cleaned_url = (raw_url or "").strip()
-        if not cleaned_url:
+        cleaned_payload = (raw_payload or "").strip()
+        if not cleaned_url and not cleaned_payload:
             return None
 
+        if not cleaned_url:
+            cleaned_url = "https://gateway.local/payload-inspection"
         if "://" not in cleaned_url:
             cleaned_url = "http://" + cleaned_url
 
@@ -168,21 +213,31 @@ class NetworkDigitalTwin:
         host = parsed.hostname or "unknown-host"
         port = parsed.port or (443 if parsed.scheme == "https" else 80)
         protocol = (parsed.scheme or "http").upper()
-        full_path = f"{parsed.path or '/'}?{parsed.query or ''}".lower()
+        full_path = f"{parsed.path or '/'}?{parsed.query or ''}"
+        combined_inspection = f"{full_path} {cleaned_payload}"
+
+        payload_attack, payload_sev, payload_risk = self._detect_payload_threats(combined_inspection)
 
         is_ip_host = bool(re.match(r"^\d{1,3}(\.\d{1,3}){3}$", host))
         suspicious_keywords = [
             "login", "verify", "update", "free-gift", "cmd=", "exec=",
-            "select+", "union+", "../", "base64", "ngrok", "bit.ly", "tinyurl"
+            "base64", "ngrok", "bit.ly", "tinyurl"
         ]
-        matched_keywords = [kw for kw in suspicious_keywords if kw in full_path or kw in host.lower()]
+        matched_keywords = [kw for kw in suspicious_keywords if kw in combined_inspection.lower() or kw in host.lower()]
         risky_tlds = (".tk", ".ml", ".ga", ".cf", ".gq", ".xyz", ".top", ".zip")
         has_risky_tld = any(host.lower().endswith(tld) for tld in risky_tlds)
         unusual_port = port not in self.baseline["allowed_ports"]
 
         threat_signals = int(is_ip_host) + len(matched_keywords) + int(has_risky_tld) + int(unusual_port)
 
-        if threat_signals >= 2:
+        if payload_attack:
+            attack_type = payload_attack
+            severity = payload_sev
+            risk_score = payload_risk
+            packet_rate = random.randint(620, 1100)
+            payload_kb = max(1200, len(cleaned_payload) * 15 + random.randint(400, 1400))
+            failed_logins = random.randint(2, 6)
+        elif threat_signals >= 2:
             attack_type = "Malicious / Suspicious URL Link"
             severity = "High" if threat_signals < 3 else "Critical"
             risk_score = min(98, 74 + threat_signals * 7)
@@ -214,7 +269,60 @@ class NetworkDigitalTwin:
             "failed_logins": failed_logins,
             "payload_kb": payload_kb,
         }
-        return self.sync_and_detect(event, forced_attack=attack_type, forced_severity=severity, forced_risk=risk_score)
+        return self.sync_and_detect(
+            event,
+            forced_attack=attack_type,
+            forced_severity=severity,
+            forced_risk=risk_score
+        )
+
+    def simulate_what_if(self, scenario, mitigation_enabled=True, rate_threshold=None, login_threshold=None):
+        """
+        Runs a non-destructive What-If simulation against the Digital Twin
+        to evaluate how policy/threshold changes affect threat outcome.
+        """
+        active_rate_thresh = int(rate_threshold) if rate_threshold is not None else self.baseline["packet_rate_threshold"]
+        active_login_thresh = int(login_threshold) if login_threshold is not None else self.baseline["max_failed_logins"]
+
+        sample_pkt = self.generate_packet_stream(scenario)
+        is_allowed_port = sample_pkt["dest_port"] in self.baseline["allowed_ports"]
+
+        detected_threat = "Normal Traffic"
+        base_risk = 14
+
+        if sample_pkt["packet_rate"] > active_rate_thresh:
+            detected_threat = "DDoS / Volumetric Flood"
+            base_risk = 95
+        elif sample_pkt["failed_logins"] >= active_login_thresh:
+            detected_threat = "SSH / Auth Brute-Force"
+            base_risk = 84
+        elif not is_allowed_port:
+            detected_threat = "Reconnaissance / Port Scan"
+            base_risk = 68
+        elif sample_pkt["payload_kb"] > self.baseline["max_payload_kb"]:
+            detected_threat = "Data Exfiltration Attempt"
+            base_risk = 90
+
+        if detected_threat == "Normal Traffic":
+            post_mitigation_risk = base_risk
+            outcome = "Allowed (Within Baseline)"
+        elif mitigation_enabled:
+            post_mitigation_risk = max(18, base_risk - 65)
+            outcome = f"Mitigated: {sample_pkt['source_ip']} Blocked by Twin Policy"
+        else:
+            post_mitigation_risk = base_risk
+            outcome = f"Unmitigated Exposure on {sample_pkt['source_ip']}"
+
+        return {
+            "scenario": scenario,
+            "source_ip": sample_pkt["source_ip"],
+            "packet_rate": sample_pkt["packet_rate"],
+            "failed_logins": sample_pkt["failed_logins"],
+            "detected_threat": detected_threat,
+            "pre_mitigation_risk": base_risk,
+            "post_mitigation_risk": post_mitigation_risk,
+            "outcome": outcome
+        }
 
     def sync_and_detect(self, packet, forced_attack=None, forced_severity=None, forced_risk=None):
         is_allowed_port = 1 if packet["dest_port"] in self.baseline["allowed_ports"] else 0
@@ -241,11 +349,11 @@ class NetworkDigitalTwin:
             severity = "High"
             risk_score = 88
             action_taken = "Dropped by Firewall"
-        elif packet["packet_rate"] > 850:
+        elif packet["packet_rate"] > self.baseline["packet_rate_threshold"]:
             attack_type = "DDoS / Volumetric Flood"
             severity = "Critical"
             risk_score = 96
-        elif packet["failed_logins"] >= 5:
+        elif packet["failed_logins"] >= self.baseline["max_failed_logins"]:
             attack_type = "SSH / Auth Brute-Force"
             severity = "High"
             risk_score = 84
@@ -253,7 +361,7 @@ class NetworkDigitalTwin:
             attack_type = "Reconnaissance / Port Scan"
             severity = "Medium"
             risk_score = 68
-        elif packet["payload_kb"] > 4500:
+        elif packet["payload_kb"] > self.baseline["max_payload_kb"]:
             attack_type = "Data Exfiltration Attempt"
             severity = "Critical"
             risk_score = 91
@@ -274,8 +382,8 @@ class NetworkDigitalTwin:
 
         self.twin_state["total_packets_analyzed"] += packet["packet_rate"]
         self.twin_state["risk_score"] = risk_score
-        self.twin_state["blocked_ips_count"] = len(self.blocked_ips)
         self.twin_state["last_sync_time"] = packet["timestamp"]
+        self._refresh_blocked_count()
 
         record = {
             **packet,
@@ -295,13 +403,52 @@ class NetworkDigitalTwin:
 
         return record
 
+    def generate_incident_report_text(self):
+        lines = [
+            "DIGITAL TWIN CYBERSECURITY FRAMEWORK - INCIDENT SUMMARY REPORT",
+            f"Generated At: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
+            f"Digital Twin ID: {self.twin_state['twin_id']}",
+            f"Current Health Status: {self.twin_state['health_status']}",
+            f"Current Risk Score: {self.twin_state['risk_score']} / 100",
+            f"Total Packets Analyzed: {self.twin_state['total_packets_analyzed']}",
+            f"Total Saved Detections: {self.twin_state['total_attacks_detected']}",
+            f"Blocked Hosts / IPs Count: {len(self.blocked_ips)}",
+            "",
+            "ACTIVE THRESHOLDS:",
+            f"- Packet Rate Threshold: {self.baseline['packet_rate_threshold']} pkt/s",
+            f"- Max Failed Logins Threshold: {self.baseline['max_failed_logins']}",
+            f"- Allowed Ports: {self.baseline['allowed_ports']}",
+            "",
+            "BLOCKED HOSTS / IPS:",
+        ]
+        if self.blocked_ips:
+            for item in sorted(self.blocked_ips):
+                lines.append(f"- {item}")
+        else:
+            lines.append("- None")
+
+        lines.append("")
+        lines.append("RECENT SAVED DETECTIONS:")
+        if not self.alert_logs.empty:
+            for _, row in self.alert_logs.tail(20).iloc[::-1].iterrows():
+                lines.append(
+                    f"[{row.get('timestamp', 'N/A')}] {row.get('attack_type', 'N/A')} | "
+                    f"Source: {row.get('source_ip', 'N/A')} | URL: {row.get('target_url', 'N/A')} | "
+                    f"Severity: {row.get('severity', 'N/A')} | Risk: {row.get('risk_score', 'N/A')} | "
+                    f"Action: {row.get('action_taken', 'N/A')}"
+                )
+        else:
+            lines.append("- No recorded attacks.")
+
+        return "\n".join(lines)
+
     def clear_saved_detections(self):
         if os.path.exists(self.detections_file):
             os.remove(self.detections_file)
         self.alert_logs = self._load_saved_detections()
         self.blocked_ips = set()
         self.twin_state["total_attacks_detected"] = 0
-        self.twin_state["blocked_ips_count"] = 0
+        self._refresh_blocked_count()
 
     def reset_twin(self):
         saved_file = self.detections_file
