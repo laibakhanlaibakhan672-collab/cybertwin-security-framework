@@ -1,3 +1,4 @@
+import os
 import random
 from datetime import datetime
 import numpy as np
@@ -7,12 +8,13 @@ from sklearn.ensemble import IsolationForest
 
 class NetworkDigitalTwin:
     """
-    Professional Digital Twin Cybersecurity Engine
-    Combines Baseline Behavioral Modeling + Isolation Forest ML + Auto-Mitigation
+    Digital Twin Cybersecurity Engine with Hybrid Detection,
+    Auto-Mitigation, and Persistent Attack Log Storage.
     """
 
-    def __init__(self):
-        # 1. Digital Twin Normal Behavioral Baseline
+    def __init__(self, detections_file="detected_attacks.csv"):
+        self.detections_file = detections_file
+
         self.baseline = {
             "normal_packet_rate": 260,
             "max_failed_logins": 2,
@@ -20,7 +22,6 @@ class NetworkDigitalTwin:
             "allowed_ports": [80, 443, 53, 8080],
         }
 
-        # 2. Digital Twin Live Mirrored State
         self.twin_state = {
             "twin_id": "DT-NET-SEC-01",
             "sync_status": "SYNCHRONIZED",
@@ -32,17 +33,44 @@ class NetworkDigitalTwin:
             "last_sync_time": datetime.now().strftime("%H:%M:%S"),
         }
 
-        # 3. Logs & Active Firewall State
         self.traffic_logs = []
-        self.alert_logs = []
-        self.blocked_ips = set()
+        self.alert_logs = self._load_saved_detections()
+        self.blocked_ips = set(
+            self.alert_logs["source_ip"].dropna().unique().tolist()
+        ) if not self.alert_logs.empty and "source_ip" in self.alert_logs.columns else set()
         self.auto_mitigation = True
 
-        # 4. Train Lightweight Anomaly Detection Model on Normal Baseline Data
+        if not self.alert_logs.empty:
+            self.twin_state["total_attacks_detected"] = len(self.alert_logs)
+            self.twin_state["blocked_ips_count"] = len(self.blocked_ips)
+
         self.ml_model = self._train_baseline_model()
 
+    def _load_saved_detections(self):
+        if os.path.exists(self.detections_file):
+            try:
+                df = pd.read_csv(self.detections_file)
+                if not df.empty:
+                    return df
+            except Exception:
+                pass
+        return pd.DataFrame(columns=[
+            "timestamp", "source_ip", "dest_port", "protocol",
+            "packet_rate", "failed_logins", "payload_kb",
+            "ml_status", "attack_type", "severity", "risk_score", "action_taken"
+        ])
+
+    def _save_detection_record(self, record):
+        df_row = pd.DataFrame([record])
+        file_exists = os.path.exists(self.detections_file)
+        df_row.to_csv(
+            self.detections_file,
+            mode="a",
+            header=not file_exists,
+            index=False
+        )
+
     def _train_baseline_model(self):
-        """Trains an Isolation Forest model on synthetic normal network traffic."""
         rng = np.random.RandomState(42)
         normal_data = pd.DataFrame({
             "packet_rate": rng.randint(100, 380, size=300),
@@ -55,7 +83,6 @@ class NetworkDigitalTwin:
         return model
 
     def generate_packet_stream(self, scenario="Auto"):
-        """Simulates incoming traffic from the physical network infrastructure."""
         if scenario == "Auto":
             scenario = random.choices(
                 ["Normal", "DDoS Flood", "Brute-Force", "Port Scan", "Data Exfiltration"],
@@ -95,7 +122,7 @@ class NetworkDigitalTwin:
             payload_kb = random.randint(40, 180)
             protocol = "TCP-SYN"
 
-        else:  # Data Exfiltration
+        else:
             src_ip = f"192.168.10.{random.randint(200, 250)}"
             dest_port = 443
             packet_rate = random.randint(500, 820)
@@ -114,12 +141,8 @@ class NetworkDigitalTwin:
         }
 
     def sync_and_detect(self, packet):
-        """
-        Mirrors the packet inside the Digital Twin and runs Hybrid Detection (ML + Rules).
-        """
         is_allowed_port = 1 if packet["dest_port"] in self.baseline["allowed_ports"] else 0
 
-        # ML Anomaly Score (-1 = Anomaly, 1 = Normal)
         features = pd.DataFrame([{
             "packet_rate": packet["packet_rate"],
             "failed_logins": packet["failed_logins"],
@@ -129,16 +152,15 @@ class NetworkDigitalTwin:
         ml_prediction = self.ml_model.predict(features)[0]
 
         attack_type = "Normal Traffic"
-        severity = "Safe"
+        severity = "Low"
         risk_score = random.randint(5, 18)
         action_taken = "Allowed"
 
-        # Hybrid Signature + Behavioral Twin Checks
         if packet["source_ip"] in self.blocked_ips:
             attack_type = "Blocked Malicious Source"
             severity = "High"
             risk_score = 88
-            action_taken = "Dropped by Twin Firewall"
+            action_taken = "Dropped by Firewall"
         elif packet["packet_rate"] > 850:
             attack_type = "DDoS / Volumetric Flood"
             severity = "Critical"
@@ -156,14 +178,12 @@ class NetworkDigitalTwin:
             severity = "Critical"
             risk_score = 91
         elif ml_prediction == -1:
-            attack_type = "Zero-Day Behavioral Anomaly (ML)"
+            attack_type = "Behavioral Anomaly (ML)"
             severity = "Medium"
             risk_score = 72
 
-        # Autonomous Mitigation in Digital Twin
         if attack_type != "Normal Traffic":
             self.twin_state["health_status"] = "UNDER ATTACK"
-            self.twin_state["total_attacks_detected"] += 1
             if self.auto_mitigation:
                 self.blocked_ips.add(packet["source_ip"])
                 action_taken = "IP Auto-Blocked"
@@ -172,7 +192,6 @@ class NetworkDigitalTwin:
         else:
             self.twin_state["health_status"] = "SECURE"
 
-        # Update Twin Telemetry
         self.twin_state["total_packets_analyzed"] += packet["packet_rate"]
         self.twin_state["risk_score"] = risk_score
         self.twin_state["blocked_ips_count"] = len(self.blocked_ips)
@@ -188,10 +207,22 @@ class NetworkDigitalTwin:
         }
 
         self.traffic_logs.append(record)
+
         if attack_type != "Normal Traffic":
-            self.alert_logs.append(record)
+            self._save_detection_record(record)
+            self.alert_logs = self._load_saved_detections()
+            self.twin_state["total_attacks_detected"] = len(self.alert_logs)
 
         return record
 
+    def clear_saved_detections(self):
+        if os.path.exists(self.detections_file):
+            os.remove(self.detections_file)
+        self.alert_logs = self._load_saved_detections()
+        self.blocked_ips = set()
+        self.twin_state["total_attacks_detected"] = 0
+        self.twin_state["blocked_ips_count"] = 0
+
     def reset_twin(self):
-        self.__init__()
+        saved_file = self.detections_file
+        self.__init__(detections_file=saved_file)
