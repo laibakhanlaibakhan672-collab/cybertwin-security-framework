@@ -83,18 +83,18 @@ st.markdown("""
         color: #222222 !important;
     }
 
-    [data-testid="stDataFrame"] {
+    [data-testid="stDataFrame"], [data-testid="stDataEditor"] {
         border: 1px solid #111111 !important;
     }
 
-    [data-testid="stDataFrame"] [role="columnheader"] {
+    [data-testid="stDataFrame"] [role="columnheader"], [data-testid="stDataEditor"] [role="columnheader"] {
         background-color: #111111 !important;
         color: #ffffff !important;
         font-weight: 700 !important;
         font-size: 15px !important;
     }
 
-    [data-testid="stDataFrame"] [role="gridcell"] {
+    [data-testid="stDataFrame"] [role="gridcell"], [data-testid="stDataEditor"] [role="gridcell"] {
         color: #111111 !important;
         background-color: #ffffff !important;
         font-size: 15px !important;
@@ -377,36 +377,49 @@ with tab_saved:
 
     st.divider()
 
-    st.subheader("Manual IP / Host Firewall Controls")
-    m1, m2 = st.columns(2)
-    with m1:
-        manual_block_val = st.text_input("Host or IP to Block Manually", placeholder="e.g. 192.168.10.55 or evil.example.com")
-        if st.button("Block Host / IP", use_container_width=True):
-            if twin.block_host(manual_block_val):
-                st.success(f"Blocked: {manual_block_val.strip()}")
-                st.rerun()
-            else:
-                st.error("Enter a valid IP or host.")
+    st.subheader("Firewall Status Table (Select Blocked / Unblocked)")
+    manual_block_val = st.text_input("Add Host or IP to Firewall Table", placeholder="e.g. 192.168.10.55 or evil.example.com")
+    if st.button("Add & Block Host / IP", use_container_width=True):
+        if twin.block_host(manual_block_val):
+            st.success(f"Added and blocked: {manual_block_val.strip()}")
+            st.rerun()
+        else:
+            st.error("Enter a valid IP or host.")
 
-    with m2:
-        blocked_list = sorted(twin.blocked_ips)
-        unblock_target = st.selectbox("Select Blocked Host / IP to Unblock", options=[""] + blocked_list)
-        if st.button("Unblock Selected", use_container_width=True):
-            if unblock_target and twin.unblock_host(unblock_target):
-                st.success(f"Unblocked: {unblock_target}")
-                st.rerun()
-            else:
-                st.warning("Select a blocked IP or host first.")
+    fw_df = twin.get_firewall_table_df()
+    if not fw_df.empty:
+        edited_fw = st.data_editor(
+            fw_df,
+            use_container_width=True,
+            hide_index=True,
+            num_rows="fixed",
+            column_config={
+                "Host / IP": st.column_config.TextColumn("Host / IP", disabled=True),
+                "Status": st.column_config.SelectboxColumn(
+                    "Status",
+                    options=["Blocked", "Unblocked"],
+                    required=True
+                )
+            },
+            key="firewall_status_editor"
+        )
 
-    st.subheader("Blocked Source IPs / Hosts")
-    if twin.blocked_ips:
-        blocked_table = pd.DataFrame({
-            "Blocked Host / IP": sorted(twin.blocked_ips),
-            "Status": "Blocked"
-        })
-        st.dataframe(blocked_table, use_container_width=True, height=220, hide_index=True)
+        changed = False
+        for _, row in edited_fw.iterrows():
+            host_val = row["Host / IP"]
+            chosen_status = row["Status"]
+            currently_blocked = host_val in twin.blocked_ips
+            if chosen_status == "Unblocked" and currently_blocked:
+                twin.unblock_host(host_val)
+                changed = True
+            elif chosen_status == "Blocked" and not currently_blocked:
+                twin.block_host(host_val)
+                changed = True
+
+        if changed:
+            st.rerun()
     else:
-        st.write("No hosts or IPs are currently blocked.")
+        st.write("No hosts or IPs recorded yet.")
 
 if live_stream:
     time.sleep(1.5)
