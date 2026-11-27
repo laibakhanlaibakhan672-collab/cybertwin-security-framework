@@ -12,7 +12,7 @@ st.set_page_config(
 # Black & White Theme with Calibri Font (excluding Material Icons)
 st.markdown("""
 <style>
-    .stApp, .stMarkdown, p, label, input, button, select, table, th, td, [data-testid="stMetricValue"], [data-testid="stMetricLabel"] {
+    .stApp, .stMarkdown, p, label, input, button, select, textarea, table, th, td, [data-testid="stMetricValue"], [data-testid="stMetricLabel"] {
         font-family: Calibri, "Carlito", sans-serif !important;
         font-size: 15px !important;
     }
@@ -83,7 +83,6 @@ st.markdown("""
         color: #222222 !important;
     }
 
-    /* Clean Table & Header Contrast */
     [data-testid="stDataFrame"] {
         border: 1px solid #111111 !important;
     }
@@ -123,17 +122,20 @@ if "twin" not in st.session_state:
         pkt = st.session_state.twin.generate_packet_stream("Normal")
         st.session_state.twin.sync_and_detect(pkt)
 
+if "whatif_result" not in st.session_state:
+    st.session_state.whatif_result = None
+
 twin = st.session_state.twin
 
 # Top Header Banner
 st.markdown("""
 <div class="top-banner">
     <h1>Digital Twin-Based Cybersecurity Framework</h1>
-    <p>Real-Time Network Traffic Monitoring, URL Inspection, Anomaly Detection, and Automated Mitigation</p>
+    <p>Real-Time Network Traffic Monitoring, URL & Payload Inspection, What-If Simulation, and Automated Mitigation</p>
 </div>
 """, unsafe_allow_html=True)
 
-# Sidebar Controls
+# Sidebar Controls & Custom Threshold Sliders
 with st.sidebar:
     st.subheader("Control Panel")
     st.write(f"Twin ID: {twin.twin_state['twin_id']}")
@@ -160,8 +162,27 @@ with st.sidebar:
     live_stream = st.toggle("Live Stream Mode", value=False)
 
     st.divider()
+    st.subheader("Detection Thresholds")
+    rate_thresh = st.slider(
+        "Packet Rate Threshold (pkt/s)",
+        min_value=300,
+        max_value=2000,
+        value=int(twin.baseline["packet_rate_threshold"]),
+        step=50
+    )
+    login_thresh = st.slider(
+        "Max Failed Logins",
+        min_value=2,
+        max_value=15,
+        value=int(twin.baseline["max_failed_logins"]),
+        step=1
+    )
+    twin.update_thresholds(packet_rate_threshold=rate_thresh, max_failed_logins=login_thresh)
+
+    st.divider()
     if st.button("Reset Session State", use_container_width=True):
         twin.reset_twin()
+        st.session_state.whatif_result = None
         st.rerun()
 
     if st.button("Clear Saved Detections", use_container_width=True):
@@ -193,8 +214,8 @@ with k5:
 
 st.divider()
 
-# URL / Link Detection Input Section
-st.subheader("URL / Link Threat Detection")
+# URL / Link & Payload Threat Detection Section
+st.subheader("URL / Link & Payload Threat Detection")
 url_col, btn_col = st.columns([4, 1])
 with url_col:
     target_link = st.text_input(
@@ -204,11 +225,17 @@ with url_col:
 with btn_col:
     st.write("")
     st.write("")
-    inspect_clicked = st.button("Scan Link", use_container_width=True)
+    inspect_clicked = st.button("Scan Link & Payload", use_container_width=True)
+
+payload_input = st.text_area(
+    "Optional Request Payload / Query String (SQLi, XSS, Path Traversal Check)",
+    height=75,
+    placeholder="e.g. ' OR 1=1 UNION SELECT username, password FROM users --  OR  <script>alert(1)</script>  OR  ../../etc/passwd"
+)
 
 if inspect_clicked:
-    if target_link.strip():
-        result = twin.analyze_url_and_detect(target_link)
+    if target_link.strip() or payload_input.strip():
+        result = twin.analyze_url_and_detect(target_link, payload_input)
         if result:
             if result["attack_type"] != "Normal Traffic":
                 st.warning(
@@ -221,11 +248,49 @@ if inspect_clicked:
                     f"Status: Allowed"
                 )
     else:
-        st.error("Please enter a URL or link first.")
+        st.error("Please enter a URL/link or payload first.")
 
 st.divider()
 
-tab_dash, tab_saved = st.tabs(["Monitoring Dashboard", "Saved Detections & Blocklist"])
+# Digital Twin What-If Simulation Section
+st.subheader("Digital Twin What-If Policy Simulation")
+w1, w2, w3 = st.columns([2, 2, 1])
+with w1:
+    sim_scenario = st.selectbox(
+        "Simulation Scenario",
+        ["DDoS Flood", "Brute-Force", "Port Scan", "Data Exfiltration", "Normal"],
+        key="whatif_scenario"
+    )
+with w2:
+    sim_mitigation = st.selectbox(
+        "Twin Mitigation Policy",
+        ["Enabled (Auto-Block & Rate Cap)", "Disabled (Observe Only)"],
+        key="whatif_mitigation"
+    )
+with w3:
+    st.write("")
+    st.write("")
+    run_whatif = st.button("Run Simulation", use_container_width=True)
+
+if run_whatif:
+    st.session_state.whatif_result = twin.simulate_what_if(
+        scenario=sim_scenario,
+        mitigation_enabled=sim_mitigation.startswith("Enabled"),
+        rate_threshold=rate_thresh,
+        login_threshold=login_thresh
+    )
+
+if st.session_state.whatif_result:
+    wr = st.session_state.whatif_result
+    st.info(
+        f"Scenario: {wr['scenario']} | Source: {wr['source_ip']} | Rate: {wr['packet_rate']} pkt/s | "
+        f"Failed Logins: {wr['failed_logins']} | Detected: {wr['detected_threat']} | "
+        f"Risk: {wr['pre_mitigation_risk']} -> {wr['post_mitigation_risk']} | Outcome: {wr['outcome']}"
+    )
+
+st.divider()
+
+tab_dash, tab_saved = st.tabs(["Monitoring Dashboard", "Saved Detections, Blocklist & Report"])
 
 logs_df = pd.DataFrame(twin.traffic_logs)
 saved_df = twin.alert_logs
@@ -282,21 +347,56 @@ with tab_dash:
         st.dataframe(clean_table, use_container_width=True, height=340, hide_index=True)
 
 with tab_saved:
-    st.subheader("Persisted Detected Attacks (Saved to CSV)")
+    st.subheader("Persisted Detected Attacks & Incident Report")
+
+    exp_c1, exp_c2 = st.columns(2)
+    with exp_c1:
+        if not saved_df.empty:
+            csv_bytes = saved_df.to_csv(index=False).encode("utf-8")
+            st.download_button(
+                label="Download Detected Attacks (CSV)",
+                data=csv_bytes,
+                file_name="detected_attacks.csv",
+                mime="text/csv",
+                use_container_width=True
+            )
+    with exp_c2:
+        report_text = twin.generate_incident_report_text()
+        st.download_button(
+            label="Download Incident Summary Report (TXT)",
+            data=report_text.encode("utf-8"),
+            file_name="incident_summary_report.txt",
+            mime="text/plain",
+            use_container_width=True
+        )
 
     if not saved_df.empty:
-        csv_bytes = saved_df.to_csv(index=False).encode("utf-8")
-        st.download_button(
-            label="Download Detected Attacks (CSV)",
-            data=csv_bytes,
-            file_name="detected_attacks.csv",
-            mime="text/csv"
-        )
-        st.dataframe(saved_df.iloc[::-1], use_container_width=True, height=300, hide_index=True)
+        st.dataframe(saved_df.iloc[::-1], use_container_width=True, height=280, hide_index=True)
     else:
         st.write("No detected attacks saved yet.")
 
     st.divider()
+
+    st.subheader("Manual IP / Host Firewall Controls")
+    m1, m2 = st.columns(2)
+    with m1:
+        manual_block_val = st.text_input("Host or IP to Block Manually", placeholder="e.g. 192.168.10.55 or evil.example.com")
+        if st.button("Block Host / IP", use_container_width=True):
+            if twin.block_host(manual_block_val):
+                st.success(f"Blocked: {manual_block_val.strip()}")
+                st.rerun()
+            else:
+                st.error("Enter a valid IP or host.")
+
+    with m2:
+        blocked_list = sorted(twin.blocked_ips)
+        unblock_target = st.selectbox("Select Blocked Host / IP to Unblock", options=[""] + blocked_list)
+        if st.button("Unblock Selected", use_container_width=True):
+            if unblock_target and twin.unblock_host(unblock_target):
+                st.success(f"Unblocked: {unblock_target}")
+                st.rerun()
+            else:
+                st.warning("Select a blocked IP or host first.")
 
     st.subheader("Blocked Source IPs / Hosts")
     if twin.blocked_ips:
