@@ -126,6 +126,8 @@ if "whatif_result" not in st.session_state:
     st.session_state.whatif_result = None
 
 twin = st.session_state.twin
+fw_current_df = twin.get_firewall_table_df()
+unblocked_count = int((fw_current_df["Status"] == "Unblocked").sum()) if not fw_current_df.empty else 0
 
 # Top Header Banner
 st.markdown("""
@@ -191,7 +193,7 @@ with st.sidebar:
 
 # KPI Summary Row
 state = twin.twin_state
-k1, k2, k3, k4, k5 = st.columns(5)
+k1, k2, k3, k4, k5, k6 = st.columns(6)
 
 with k1:
     st.write("System Status")
@@ -211,6 +213,9 @@ with k4:
 
 with k5:
     st.metric("Blocked Hosts/IPs", state["blocked_ips_count"])
+
+with k6:
+    st.metric("Unblocked Hosts/IPs", unblocked_count)
 
 st.divider()
 
@@ -418,6 +423,23 @@ with tab_saved:
 
         if changed:
             st.rerun()
+
+        st.subheader("Current Blocked & Unblocked Summary")
+        s_col1, s_col2 = st.columns(2)
+        with s_col1:
+            st.write("Blocked Hosts / IPs")
+            blocked_only = fw_df[fw_df["Status"] == "Blocked"]
+            if not blocked_only.empty:
+                st.dataframe(blocked_only, use_container_width=True, height=180, hide_index=True)
+            else:
+                st.write("None")
+        with s_col2:
+            st.write("Unblocked Hosts / IPs")
+            unblocked_only = fw_df[fw_df["Status"] == "Unblocked"]
+            if not unblocked_only.empty:
+                st.dataframe(unblocked_only, use_container_width=True, height=180, hide_index=True)
+            else:
+                st.write("None")
     else:
         st.write("No hosts or IPs recorded yet.")
 
