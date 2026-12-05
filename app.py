@@ -117,7 +117,9 @@ st.markdown("""
 
 if "twin" not in st.session_state:
     st.session_state.twin = NetworkDigitalTwin()
-    if st.session_state.twin.traffic_logs.empty:
+    existing_logs = getattr(st.session_state.twin, "traffic_logs", [])
+    is_empty = existing_logs.empty if hasattr(existing_logs, "empty") else len(existing_logs) == 0
+    if is_empty:
         for _ in range(10):
             pkt = st.session_state.twin.generate_packet_stream("Normal")
             st.session_state.twin.sync_and_detect(pkt)
@@ -299,9 +301,13 @@ tab_dash, tab_saved, tab_history, tab_search = st.tabs([
     "Search History"
 ])
 
-logs_df = twin.traffic_logs
-saved_df = twin.alert_logs
-search_df = twin.search_history_logs
+logs_df = pd.DataFrame(twin.traffic_logs) if not isinstance(twin.traffic_logs, pd.DataFrame) else twin.traffic_logs
+saved_df = pd.DataFrame(twin.alert_logs) if not isinstance(twin.alert_logs, pd.DataFrame) else twin.alert_logs
+search_df = (
+    pd.DataFrame(twin.search_history_logs)
+    if not isinstance(getattr(twin, "search_history_logs", pd.DataFrame()), pd.DataFrame)
+    else getattr(twin, "search_history_logs", pd.DataFrame())
+)
 
 with tab_dash:
     st.subheader("Traffic & Threat Analytics")
