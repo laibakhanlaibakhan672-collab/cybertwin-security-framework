@@ -9,7 +9,6 @@ st.set_page_config(
     initial_sidebar_state="expanded"
 )
 
-# Black & White Theme with Calibri Font (excluding Material Icons)
 st.markdown("""
 <style>
     .stApp, .stMarkdown, p, label, input, button, select, textarea, table, th, td, [data-testid="stMetricValue"], [data-testid="stMetricLabel"] {
@@ -118,9 +117,10 @@ st.markdown("""
 
 if "twin" not in st.session_state:
     st.session_state.twin = NetworkDigitalTwin()
-    for _ in range(10):
-        pkt = st.session_state.twin.generate_packet_stream("Normal")
-        st.session_state.twin.sync_and_detect(pkt)
+    if st.session_state.twin.traffic_logs.empty:
+        for _ in range(10):
+            pkt = st.session_state.twin.generate_packet_stream("Normal")
+            st.session_state.twin.sync_and_detect(pkt)
 
 if "whatif_result" not in st.session_state:
     st.session_state.whatif_result = None
@@ -129,15 +129,13 @@ twin = st.session_state.twin
 fw_current_df = twin.get_firewall_table_df()
 unblocked_count = int((fw_current_df["Status"] == "Unblocked").sum()) if not fw_current_df.empty else 0
 
-# Top Header Banner
 st.markdown("""
 <div class="top-banner">
     <h1>Digital Twin-Based Cybersecurity Framework</h1>
-    <p>Real-Time Network Traffic Monitoring, URL & Payload Inspection, What-If Simulation, and Automated Mitigation</p>
+    <p>Real-Time Network Traffic Monitoring, URL Inspection, What-If Simulation, and Automated Mitigation</p>
 </div>
 """, unsafe_allow_html=True)
 
-# Sidebar Controls & Custom Threshold Sliders
 with st.sidebar:
     st.subheader("Control Panel")
     st.write(f"Twin ID: {twin.twin_state['twin_id']}")
@@ -191,7 +189,14 @@ with st.sidebar:
         twin.clear_saved_detections()
         st.rerun()
 
-# KPI Summary Row
+    if st.button("Clear Full History", use_container_width=True):
+        twin.clear_full_history()
+        st.rerun()
+
+    if st.button("Clear Search History", use_container_width=True):
+        twin.clear_search_history()
+        st.rerun()
+
 state = twin.twin_state
 k1, k2, k3, k4, k5, k6 = st.columns(6)
 
@@ -219,8 +224,7 @@ with k6:
 
 st.divider()
 
-# URL / Link & Payload Threat Detection Section
-st.subheader("URL / Link & Payload Threat Detection")
+st.subheader("URL / Link Threat Detection")
 url_col, btn_col = st.columns([4, 1])
 with url_col:
     target_link = st.text_input(
@@ -230,17 +234,11 @@ with url_col:
 with btn_col:
     st.write("")
     st.write("")
-    inspect_clicked = st.button("Scan Link & Payload", use_container_width=True)
-
-payload_input = st.text_area(
-    "Optional Request Payload / Query String (SQLi, XSS, Path Traversal Check)",
-    height=75,
-    placeholder="e.g. ' OR 1=1 UNION SELECT username, password FROM users --  OR  <script>alert(1)</script>  OR  ../../etc/passwd"
-)
+    inspect_clicked = st.button("Scan Link", use_container_width=True)
 
 if inspect_clicked:
-    if target_link.strip() or payload_input.strip():
-        result = twin.analyze_url_and_detect(target_link, payload_input)
+    if target_link.strip():
+        result = twin.analyze_url_and_detect(target_link)
         if result:
             if result["attack_type"] != "Normal Traffic":
                 st.warning(
@@ -253,11 +251,10 @@ if inspect_clicked:
                     f"Status: Allowed"
                 )
     else:
-        st.error("Please enter a URL/link or payload first.")
+        st.error("Please enter a URL or link first.")
 
 st.divider()
 
-# Digital Twin What-If Simulation Section
 st.subheader("Digital Twin What-If Policy Simulation")
 w1, w2, w3 = st.columns([2, 2, 1])
 with w1:
@@ -295,13 +292,18 @@ if st.session_state.whatif_result:
 
 st.divider()
 
-tab_dash, tab_saved = st.tabs(["Monitoring Dashboard", "Saved Detections, Blocklist & Report"])
+tab_dash, tab_saved, tab_history, tab_search = st.tabs([
+    "Monitoring Dashboard",
+    "Saved Detections, Blocklist & Report",
+    "Full History",
+    "Search History"
+])
 
-logs_df = pd.DataFrame(twin.traffic_logs)
+logs_df = twin.traffic_logs
 saved_df = twin.alert_logs
+search_df = twin.search_history_logs
 
 with tab_dash:
-    # Section 1: Graphs
     st.subheader("Traffic & Threat Analytics")
     g1, g2, g3 = st.columns(3)
 
@@ -327,7 +329,6 @@ with tab_dash:
 
     st.divider()
 
-    # Section 2: Clean Table Below Graphs
     st.subheader("Mirrored Network & URL Inspection Table")
     if not logs_df.empty:
         cols = [
@@ -442,6 +443,74 @@ with tab_saved:
                 st.write("None")
     else:
         st.write("No hosts or IPs recorded yet.")
+
+with tab_history:
+    st.subheader("Complete Saved History (All Traffic, Attacks & URL Scans)")
+
+    if not logs_df.empty:
+        h_c1, h_c2 = st.columns(2)
+        with h_c1:
+            st.metric("Total Saved History Records", len(logs_df))
+        with h_c2:
+            history_csv = logs_df.to_csv(index=False).encode("utf-8")
+            st.download_button(
+                label="Download Full History (CSV)",
+                data=history_csv,
+                file_name="traffic_history.csv",
+                mime="text/csv",
+                use_container_width=True
+            )
+
+        history_clean = logs_df.iloc[::-1].rename(columns={
+            "timestamp": "Time",
+            "source_ip": "Source / Host",
+            "target_url": "Target URL",
+            "dest_port": "Port",
+            "protocol": "Protocol",
+            "packet_rate": "Packet Rate",
+            "failed_logins": "Failed Logins",
+            "payload_kb": "Payload (KB)",
+            "ml_status": "ML Status",
+            "attack_type": "Event / Attack Type",
+            "severity": "Severity",
+            "risk_score": "Risk Score",
+            "action_taken": "Action"
+        })
+        st.dataframe(history_clean, use_container_width=True, height=400, hide_index=True)
+    else:
+        st.write("No history records saved yet.")
+
+with tab_search:
+    st.subheader("Saved URL Search History (Persists Across Sessions)")
+
+    if not search_df.empty:
+        sh_c1, sh_c2 = st.columns(2)
+        with sh_c1:
+            st.metric("Total Searched Links", len(search_df))
+        with sh_c2:
+            search_csv = search_df.to_csv(index=False).encode("utf-8")
+            st.download_button(
+                label="Download Search History (CSV)",
+                data=search_csv,
+                file_name="search_history.csv",
+                mime="text/csv",
+                use_container_width=True
+            )
+
+        search_clean = search_df.iloc[::-1].rename(columns={
+            "searched_at": "Searched At",
+            "searched_url": "Searched URL / Link",
+            "host": "Host",
+            "protocol": "Protocol",
+            "port": "Port",
+            "attack_type": "Detection Result",
+            "severity": "Severity",
+            "risk_score": "Risk Score",
+            "action_taken": "Action Taken"
+        })
+        st.dataframe(search_clean, use_container_width=True, height=380, hide_index=True)
+    else:
+        st.write("No searched links recorded yet. Scan a link above to save it here.")
 
 if live_stream:
     time.sleep(1.5)
