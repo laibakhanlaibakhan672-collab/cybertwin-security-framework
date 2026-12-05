@@ -11,12 +11,32 @@ from sklearn.ensemble import IsolationForest
 class NetworkDigitalTwin:
     """
     Digital Twin Cybersecurity Engine with Hybrid Detection,
-    URL/Payload Inspection, Custom Thresholds, What-If Simulation,
-    Interactive Firewall Status Selection, Incident Reporting, and CSV Persistence.
+    URL Inspection, Custom Thresholds, What-If Simulation,
+    Interactive Firewall Status Selection, Incident Reporting,
+    Full History Persistence, Attack CSV Persistence,
+    and Persistent Search History Table.
     """
 
-    def __init__(self, detections_file="detected_attacks.csv"):
+    def __init__(
+        self,
+        detections_file="detected_attacks.csv",
+        history_file="traffic_history.csv",
+        search_history_file="search_history.csv",
+    ):
         self.detections_file = detections_file
+        self.history_file = history_file
+        self.search_history_file = search_history_file
+
+        self.history_columns = [
+            "timestamp", "source_ip", "target_url", "dest_port", "protocol",
+            "packet_rate", "failed_logins", "payload_kb",
+            "ml_status", "attack_type", "severity", "risk_score", "action_taken"
+        ]
+
+        self.search_history_columns = [
+            "searched_at", "searched_url", "host", "protocol", "port",
+            "attack_type", "severity", "risk_score", "action_taken"
+        ]
 
         self.baseline = {
             "normal_packet_rate": 260,
@@ -38,13 +58,26 @@ class NetworkDigitalTwin:
             "last_sync_time": datetime.now().strftime("%H:%M:%S"),
         }
 
-        self.traffic_logs = []
+        self.traffic_logs = self._load_saved_history()
         self.alert_logs = self._load_saved_detections()
+        self.search_history_logs = self._load_saved_search_history()
+
         self.blocked_ips = set(
             self.alert_logs["source_ip"].dropna().unique().tolist()
         ) if not self.alert_logs.empty and "source_ip" in self.alert_logs.columns else set()
         self.known_hosts = set(self.blocked_ips)
+        if not self.traffic_logs.empty and "source_ip" in self.traffic_logs.columns:
+            self.known_hosts.update(self.traffic_logs["source_ip"].dropna().unique().tolist())
+
         self.auto_mitigation = True
+
+        if not self.traffic_logs.empty and "packet_rate" in self.traffic_logs.columns:
+            self.twin_state["total_packets_analyzed"] = int(
+                pd.to_numeric(self.traffic_logs["packet_rate"], errors="coerce").fillna(0).sum()
+            )
+            last_row = self.traffic_logs.iloc[-1]
+            self.twin_state["risk_score"] = int(pd.to_numeric(last_row.get("risk_score", 8), errors="coerce") or 8)
+            self.twin_state["last_sync_time"] = str(last_row.get("timestamp", datetime.now().strftime("%H:%M:%S")))
 
         if not self.alert_logs.empty:
             self.twin_state["total_attacks_detected"] = len(self.alert_logs)
@@ -52,15 +85,10 @@ class NetworkDigitalTwin:
 
         self.ml_model = self._train_baseline_model()
 
-    def _load_saved_detections(self):
-        columns = [
-            "timestamp", "source_ip", "target_url", "dest_port", "protocol",
-            "packet_rate", "failed_logins", "payload_kb",
-            "ml_status", "attack_type", "severity", "risk_score", "action_taken"
-        ]
-        if os.path.exists(self.detections_file):
+    def _load_csv_with_schema(self, filepath, columns):
+        if os.path.exists(filepath):
             try:
-                df = pd.read_csv(self.detections_file)
+                df = pd.read_csv(filepath)
                 if not df.empty:
                     for col in columns:
                         if col not in df.columns:
@@ -70,15 +98,33 @@ class NetworkDigitalTwin:
                 pass
         return pd.DataFrame(columns=columns)
 
-    def _save_detection_record(self, record):
-        df_row = pd.DataFrame([record])
-        file_exists = os.path.exists(self.detections_file)
+    def _load_saved_history(self):
+        return self._load_csv_with_schema(self.history_file, self.history_columns)
+
+    def _load_saved_detections(self):
+        return self._load_csv_with_schema(self.detections_file, self.history_columns)
+
+    def _load_saved_search_history(self):
+        return self._load_csv_with_schema(self.search_history_file, self.search_history_columns)
+
+    def _append_to_csv(self, filepath, record, columns):
+        df_row = pd.DataFrame([record])[columns]
+        file_exists = os.path.exists(filepath)
         df_row.to_csv(
-            self.detections_file,
+            filepath,
             mode="a",
             header=not file_exists,
             index=False
         )
+
+    def _save_history_record(self, record):
+        self._append_to_csv(self.history_file, record, self.history_columns)
+
+    def _save_detection_record(self, record):
+        self._append_to_csv(self.detections_file, record, self.history_columns)
+
+    def _save_search_record(self, record):
+        self._append_to_csv(self.search_history_file, record, self.search_history_columns)
 
     def _refresh_blocked_count(self):
         self.twin_state["blocked_ips_count"] = len(self.blocked_ips)
@@ -200,60 +246,32 @@ class NetworkDigitalTwin:
             "payload_kb": payload_kb,
         }
 
-    def _detect_payload_threats(self, text_blob):
-        lower_blob = (text_blob or "").lower()
-        sqli_patterns = ["union select", "union+", "' or 1=1", "or 1=1", "drop table", "sleep(", "benchmark("]
-        xss_patterns = ["<script", "</script>", "onerror=", "onload=", "javascript:", "alert("]
-        traversal_patterns = ["../", "..\\", "%2e%2e", "/etc/passwd", "win.ini"]
-
-        if any(p in lower_blob for p in sqli_patterns):
-            return "SQL Injection Attempt", "Critical", 94
-        if any(p in lower_blob for p in xss_patterns):
-            return "Cross-Site Scripting (XSS)", "High", 85
-        if any(p in lower_blob for p in traversal_patterns):
-            return "Path Traversal Attempt", "High", 86
-        return None, None, None
-
-    def analyze_url_and_detect(self, raw_url, raw_payload=""):
+    def analyze_url_and_detect(self, raw_url):
         cleaned_url = (raw_url or "").strip()
-        cleaned_payload = (raw_payload or "").strip()
-        if not cleaned_url and not cleaned_payload:
+        if not cleaned_url:
             return None
 
-        if not cleaned_url:
-            cleaned_url = "https://gateway.local/payload-inspection"
-        if "://" not in cleaned_url:
-            cleaned_url = "http://" + cleaned_url
+        normalized_url = cleaned_url if "://" in cleaned_url else "http://" + cleaned_url
 
-        parsed = urlparse(cleaned_url)
+        parsed = urlparse(normalized_url)
         host = parsed.hostname or "unknown-host"
         port = parsed.port or (443 if parsed.scheme == "https" else 80)
         protocol = (parsed.scheme or "http").upper()
-        full_path = f"{parsed.path or '/'}?{parsed.query or ''}"
-        combined_inspection = f"{full_path} {cleaned_payload}"
-
-        payload_attack, payload_sev, payload_risk = self._detect_payload_threats(combined_inspection)
+        full_path = f"{parsed.path or '/'}?{parsed.query or ''}".lower()
 
         is_ip_host = bool(re.match(r"^\d{1,3}(\.\d{1,3}){3}$", host))
         suspicious_keywords = [
             "login", "verify", "update", "free-gift", "cmd=", "exec=",
-            "base64", "ngrok", "bit.ly", "tinyurl"
+            "select+", "union+", "../", "base64", "ngrok", "bit.ly", "tinyurl"
         ]
-        matched_keywords = [kw for kw in suspicious_keywords if kw in combined_inspection.lower() or kw in host.lower()]
+        matched_keywords = [kw for kw in suspicious_keywords if kw in full_path or kw in host.lower()]
         risky_tlds = (".tk", ".ml", ".ga", ".cf", ".gq", ".xyz", ".top", ".zip")
         has_risky_tld = any(host.lower().endswith(tld) for tld in risky_tlds)
         unusual_port = port not in self.baseline["allowed_ports"]
 
         threat_signals = int(is_ip_host) + len(matched_keywords) + int(has_risky_tld) + int(unusual_port)
 
-        if payload_attack:
-            attack_type = payload_attack
-            severity = payload_sev
-            risk_score = payload_risk
-            packet_rate = random.randint(620, 1100)
-            payload_kb = max(1200, len(cleaned_payload) * 15 + random.randint(400, 1400))
-            failed_logins = random.randint(2, 6)
-        elif threat_signals >= 2:
+        if threat_signals >= 2:
             attack_type = "Malicious / Suspicious URL Link"
             severity = "High" if threat_signals < 3 else "Critical"
             risk_score = min(98, 74 + threat_signals * 7)
@@ -275,22 +293,41 @@ class NetworkDigitalTwin:
             payload_kb = random.randint(180, 750)
             failed_logins = 0
 
+        now_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        short_time = datetime.now().strftime("%H:%M:%S")
+
         event = {
-            "timestamp": datetime.now().strftime("%H:%M:%S"),
+            "timestamp": short_time,
             "source_ip": host,
-            "target_url": cleaned_url,
+            "target_url": normalized_url,
             "dest_port": port,
             "protocol": protocol,
             "packet_rate": packet_rate,
             "failed_logins": failed_logins,
             "payload_kb": payload_kb,
         }
-        return self.sync_and_detect(
+        record = self.sync_and_detect(
             event,
             forced_attack=attack_type,
             forced_severity=severity,
             forced_risk=risk_score
         )
+
+        search_entry = {
+            "searched_at": now_time,
+            "searched_url": cleaned_url,
+            "host": host,
+            "protocol": protocol,
+            "port": port,
+            "attack_type": record["attack_type"],
+            "severity": record["severity"],
+            "risk_score": record["risk_score"],
+            "action_taken": record["action_taken"],
+        }
+        self._save_search_record(search_entry)
+        self.search_history_logs = self._load_saved_search_history()
+
+        return record
 
     def simulate_what_if(self, scenario, mitigation_enabled=True, rate_threshold=None, login_threshold=None):
         active_rate_thresh = int(rate_threshold) if rate_threshold is not None else self.baseline["packet_rate_threshold"]
@@ -382,9 +419,10 @@ class NetworkDigitalTwin:
             severity = "Medium"
             risk_score = 72
 
+        self.known_hosts.add(packet["source_ip"])
+
         if attack_type != "Normal Traffic":
             self.twin_state["health_status"] = "UNDER ATTACK"
-            self.known_hosts.add(packet["source_ip"])
             if self.auto_mitigation:
                 self.blocked_ips.add(packet["source_ip"])
                 action_taken = "IP / Host Auto-Blocked"
@@ -407,7 +445,8 @@ class NetworkDigitalTwin:
             "action_taken": action_taken
         }
 
-        self.traffic_logs.append(record)
+        self._save_history_record(record)
+        self.traffic_logs = self._load_saved_history()
 
         if attack_type != "Normal Traffic":
             self._save_detection_record(record)
@@ -424,6 +463,8 @@ class NetworkDigitalTwin:
             f"Current Health Status: {self.twin_state['health_status']}",
             f"Current Risk Score: {self.twin_state['risk_score']} / 100",
             f"Total Packets Analyzed: {self.twin_state['total_packets_analyzed']}",
+            f"Total History Records: {len(self.traffic_logs)}",
+            f"Total Saved Searches: {len(self.search_history_logs)}",
             f"Total Saved Detections: {self.twin_state['total_attacks_detected']}",
             f"Blocked Hosts / IPs Count: {len(self.blocked_ips)}",
             "",
@@ -455,15 +496,31 @@ class NetworkDigitalTwin:
 
         return "\n".join(lines)
 
+    def clear_search_history(self):
+        if os.path.exists(self.search_history_file):
+            os.remove(self.search_history_file)
+        self.search_history_logs = self._load_saved_search_history()
+
+    def clear_full_history(self):
+        if os.path.exists(self.history_file):
+            os.remove(self.history_file)
+        self.traffic_logs = self._load_saved_history()
+        self.twin_state["total_packets_analyzed"] = 0
+
     def clear_saved_detections(self):
         if os.path.exists(self.detections_file):
             os.remove(self.detections_file)
         self.alert_logs = self._load_saved_detections()
         self.blocked_ips = set()
-        self.known_hosts = set()
         self.twin_state["total_attacks_detected"] = 0
         self._refresh_blocked_count()
 
     def reset_twin(self):
-        saved_file = self.detections_file
-        self.__init__(detections_file=saved_file)
+        det_file = self.detections_file
+        hist_file = self.history_file
+        search_file = self.search_history_file
+        self.__init__(
+            detections_file=det_file,
+            history_file=hist_file,
+            search_history_file=search_file,
+        )
